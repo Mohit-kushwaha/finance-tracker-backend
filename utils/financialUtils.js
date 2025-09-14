@@ -1,83 +1,61 @@
-// Function to calculate total fixed expenses
-const calculateTotalExpenses = (expenses) =>
-{
-    return Object.values(expenses).reduce((acc, val) => acc + val, 0);
+const { distributeReductionsHybrid } = require("./hybridOptimizer");
+const calculateTotalExpenses = (expenses) => {
+    if (!expenses || typeof expenses !== 'object') return 0;
+    return Object.values(expenses).reduce((acc, val) => acc + (Number(val) || 0), 0);
 };
 
-// Function to optimize expenses dynamically
-const optimizeExpenses = (expenses, remainingBudget) =>
-{
-    let optimized = { ...expenses };
-    const original = { ...expenses }; // Store original values
-    const reductionLimits = {
-        "entertainment": 0.8,  // Max reduction: 80%
-        "miscellaneous": 0.7,  // Max reduction: 80%
-        "rent": 0.2,
-        "transport": 0.2,      // Max reduction: 60%
-        "groceries": 0.2,      // Max reduction: 40%
-        "parentsSupport": 0.2  // Max reduction: 30%
-    };
-
-
-    for (let category in reductionLimits)
-    {
-        if (optimized[category])
-        {
-            let maxReduction = expenses[category] * reductionLimits[category];  // Max reduction allowed
-            let reduction = Math.min(Math.abs(remainingBudget), maxReduction);  // Apply reduction
-
-            optimized[category] -= reduction;
-            remainingBudget += reduction;
-        }
-
-        if (remainingBudget >= 0) break;  // Stop once budget is balanced
+// Function to optimize expenses dynamically with improved logic
+const optimizeExpenses = (expenses, remainingBudget,limits) => {
+    // Early return if budget is already positive
+    if (remainingBudget >= 0) {
+        return { optimized: { ...expenses }, original: { ...expenses } };
     }
 
-    return { optimized, original };
+    const { optimized, remainingDeficit } = distributeReductionsHybrid(expenses, Math.abs(remainingBudget));
+    return { optimized, original: { ...expenses }, remainingDeficit };
 };
 
-const calculateMonthlyAnalysis = (income, optimizedExpenses, loanEMI, savings, investments, emergencyFund, primaryLoan, months) =>
-{
+const calculateMonthlyAnalysis = (income, optimizedExpenses, loanEMI, savings, investments, emergencyFund, primaryLoan, months) => {
     const monthlyNet = income - calculateTotalExpenses(optimizedExpenses);
-    var isLoan = false;
-
-    // 1. Determine loan payoff month
-    const loanPayoffMonth = primaryLoan ? primaryLoan.tenure : 0;
-    const monthlyEMI = primaryLoan ? primaryLoan.emi : 0;
-
-    // 2. Projections with loan payoff adjustment
-    const projectedSavings = [];
-    const projectedInvestments = [];
-    const monthlyReturnRate = 0.01; // 1% monthly
-
-    let cumulativeSavings = 0;
-    let investmentValue = 0;
+    
+    // Loan analysis with null safety
+    const loanPayoffMonth = primaryLoan?.tenure || 0;
+    const monthlyEMI = primaryLoan?.emi || 0;
+    
+    // Emergency fund calculations
     const emergencyFundTarget = income * 6;
     const emergencyFundDeficit = Math.max(0, emergencyFundTarget - emergencyFund);
-    const monthsToBuildEmergencyFund = emergencyFundDeficit > 0
+    const monthsToBuildEmergencyFund = emergencyFundDeficit > 0 && savings > 0
         ? Math.ceil(emergencyFundDeficit / savings)
         : 0;
-    // 2. Debt Repayment Analysis
+
+    // Debt Repayment Analysis with improved date calculation
     const debtAnalysis = primaryLoan ? {
         currentPrincipal: primaryLoan.amount,
         monthsRemaining: primaryLoan.tenure,
         totalEMI: Math.round(primaryLoan.emi * primaryLoan.tenure),
-        projectedPayoffDate: new Date(
-            new Date().setMonth(new Date().getMonth() + primaryLoan.tenure)
-        ).toISOString().split('T')[0]
+        projectedPayoffDate: new Date(Date.now() + primaryLoan.tenure * 30 * 24 * 60 * 60 * 1000)
+            .toISOString().split('T')[0]
     } : null;
 
-    for (let month = 1; month <= months; month++)
-    {
+    // Projections
+    const projectedSavings = [];
+    const projectedInvestments = [];
+    const monthlyReturnRate = 0.01; // 1% monthly
+    let cumulativeSavings = 0;
+    let investmentValue = 0;
+    let lastLoanStatus = false;
+
+    for (let month = 1; month <= months; month++) {
         // Check if loan is still active
         const isLoanActive = primaryLoan && month <= loanPayoffMonth;
-        isLoan = isLoanActive
-        // Calculate available funds (add EMI back if loan paid off)
-        const availableForAllocation = monthlyNet - (isLoanActive ? monthlyEMI : 0);
-
+        lastLoanStatus = isLoanActive;
+        
         // Allocate 70% to savings, 30% to investments
-        const currentSavings = isLoanActive ? savings : savings + (0.7 * monthlyEMI);
-        const currentInvestments = isLoanActive ? investments : investments + (0.3 * monthlyEMI);
+        // Add EMI amount back to allocation after loan payoff
+        const emiBonus = isLoanActive ? 0 : monthlyEMI;
+        const currentSavings = savings + (emiBonus * 0.7);
+        const currentInvestments = investments + (emiBonus * 0.3);
 
         // Update totals
         cumulativeSavings += currentSavings;
@@ -85,21 +63,21 @@ const calculateMonthlyAnalysis = (income, optimizedExpenses, loanEMI, savings, i
 
         projectedSavings.push({
             month,
-            amount: currentSavings,
-            cumulative: cumulativeSavings,
+            amount: Math.round(currentSavings),
+            cumulative: Math.round(cumulativeSavings),
             loanPaidOff: !isLoanActive
         });
 
         projectedInvestments.push({
             month,
-            amount: currentInvestments,
-            value: Math.ceil(investmentValue),
+            amount: Math.round(currentInvestments),
+            value: Math.round(investmentValue),
             loanPaidOff: !isLoanActive
         });
     }
 
     return {
-        monthlyNetIncome: monthlyNet,
+        monthlyNetIncome: Math.round(monthlyNet),
         emergencyFundProgress: {
             current: emergencyFund,
             target: emergencyFundTarget,
@@ -112,11 +90,10 @@ const calculateMonthlyAnalysis = (income, optimizedExpenses, loanEMI, savings, i
         monthlyCashFlow: {
             income,
             expenses: calculateTotalExpenses(optimizedExpenses),
-            loanPayments: isLoan ? loanEMI : 0,
-            disposableIncome: monthlyNet
+            loanPayments: lastLoanStatus ? loanEMI : 0, // Show current loan payment status
+            disposableIncome: Math.round(monthlyNet) -loanEMI
         }
     };
 };
 
 module.exports = { calculateTotalExpenses, optimizeExpenses, calculateMonthlyAnalysis };
-
